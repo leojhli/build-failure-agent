@@ -1,0 +1,153 @@
+# Runs after CI fails and comments on the pull request with the likely cause.
+#
+# Three jobs, so that no job holds more than one dangerous thing:
+#   diagnose  has the Claude API key.    Reads the failed code, never runs it.
+#   verify    has no secrets.            Runs the failed code, inside a container.
+#   comment   can write comments.        Never sees the failed code.
+# Nothing here can push or merge: no job has `contents: write`.
+name: Diagnose failed build
+
+on:
+  workflow_run:
+    workflows: [CI]  # the name of the workflow to watch
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: diagnose-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+env:
+  # Where the agent's code lives. In another repository, set this to owner/build-failure-agent
+  # and AGENT_REF to a full commit SHA.
+  AGENT_REPO: ${{ github.repository }}
+  AGENT_REF: ${{ github.sha }}  # for workflow_run events, this is the default branch
+  PYTHONSAFEPATH: "1"  # never import from the current folder
+  PYTHONPATH: agent/src
+
+jobs:
+  diagnose:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read  # logs
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Get the agent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.AGENT_REPO }}
+          ref: ${{ env.AGENT_REF }}
+          path: agent
+          persist-credentials: false
+      - name: Get the failed code, to read only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.event.workflow_run.head_repository.full_name }}
+          ref: ${{ github.event.workflow_run.head_sha }}
+          path: failed-code
+          fetch-depth: 30
+          persist-credentials: false
+          # Needed for pull requests from forks. Safe only because this job never runs the code.
+          allow-unsafe-pr-checkout: true
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install --require-hashes -r agent/requirements.lock
+      - name: Fetch the log
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python -m bfa fetch --repo "$GITHUB_REPOSITORY" --run-id "$RUN_ID" --out out
+      - name: Diagnose
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: >
+          python -m bfa diagnose --context out --workspace failed-code
+          --out out/diagnosis.json --ledger out/ledger.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnosis
+          path: |
+            out/context.json
+            out/diagnosis.json
+            out/ledger.jsonl
+
+  verify:
+    needs: diagnose
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Set these three for your project. SETUP runs with network access, TEST without it.
+      IMAGE: python:3.12-slim
+      SETUP: apt-get update && apt-get install -y git && pip install -e ".[dev]"
+      TEST: python -m pytest
+    steps:
+      - name: Get the agent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.AGENT_REPO }}
+          ref: ${{ env.AGENT_REF }}
+          path: agent
+          persist-credentials: false
+      - name: Get the failed code, to run in a container
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.event.workflow_run.head_repository.full_name }}
+          ref: ${{ github.event.workflow_run.head_sha }}
+          path: failed-code
+          persist-credentials: false
+          # Safe only because the code runs in a container that is given no token or secret.
+          allow-unsafe-pr-checkout: true
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install --require-hashes -r agent/requirements.lock
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: diagnosis
+          path: out
+      - name: Test the suggested fix
+        run: >
+          python -m bfa verify --diagnosis out/diagnosis.json --workspace failed-code
+          --image "$IMAGE" --setup "$SETUP" --test "$TEST" --out out/verification.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification
+          path: out/verification.json
+
+  comment:
+    needs: [diagnose, verify]
+    if: always() && needs.diagnose.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write  # comments only; merging would need contents: write
+    steps:
+      - name: Get the agent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.AGENT_REPO }}
+          ref: ${{ env.AGENT_REF }}
+          path: agent
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install --require-hashes -r agent/requirements.lock
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - name: Comment
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >
+          python -m bfa comment --context out --diagnosis out/diagnosis.json
+          --verification out/verification.json --summary "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,17 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      APP_SECRET: ci-only-value
+      APP_PAGE_SIZE: "20"
+      APP_TOKEN_TTL: "3600"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pytest
+      - run: python -m compileall -q webapi
+      - run: python -m pytest -q

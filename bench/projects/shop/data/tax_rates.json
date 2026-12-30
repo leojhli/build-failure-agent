@@ -1,0 +1,6 @@
+{
+  "ON": {"rate": "0.13", "exempt": ["books", "kids"]},
+  "BC": {"rate": "0.12", "exempt": ["books"]},
+  "AB": {"rate": "0.05", "exempt": []},
+  "QC": {"rate": "0.14975", "exempt": ["books"]}
+}

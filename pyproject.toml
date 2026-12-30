@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "build-failure-agent"
+version = "0.1.0"
+description = "Reads a failed GitHub Actions build and comments with the likely cause, evidence and a tested fix."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["anthropic>=2.25,<3", "certifi", "regex>=2024.11"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-xdist>=3", "pyyaml>=6", "ruff>=0.17", "mypy>=2", "types-PyYAML", "types-regex"]
+
+[project.scripts]
+bfa = "bfa.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bfa"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "-p no:cacheprovider"
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["bench/projects"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM"]
+ignore = ["S603", "S607"]  # git and docker are called with fixed argument lists, never a shell string
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
+"bench/cases.py" = ["E501"]  # the planted code is easier to read unwrapped
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src/bfa", "bench"]
+exclude = ["bench/projects"]
+disallow_untyped_defs = true
